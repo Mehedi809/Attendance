@@ -87,7 +87,7 @@ def models():
     global _models
     if _models is None:
         detector = cv2.FaceDetectorYN.create(model_file(
-            "face_detection_yunet", "face_detection_yunet_2023mar.onnx"), "", (320, 320), 0.8)
+            "face_detection_yunet", "face_detection_yunet_2023mar.onnx"), "", (320, 320), 0.7)
         recognizer = cv2.FaceRecognizerSF.create(model_file(
             "face_recognition_sface", "face_recognition_sface_2021dec.onnx"), "")
         _models = detector, recognizer
@@ -182,8 +182,10 @@ function snap(width){const v=$('cam');if(!v.videoWidth){say('ক্যামে�
   const c=document.createElement('canvas');c.width=Math.min(width||v.videoWidth,v.videoWidth);
   c.height=v.videoHeight*c.width/v.videoWidth;c.getContext('2d').drawImage(v,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.92)}
 async function post(url,data){
+  let status=0;
   try{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
-    return await r.json()}catch(e){return{ok:false,message:'সার্ভারে সমস্যা। আবার চেষ্টা করুন।'}}}
+    status=r.status;return await r.json()}
+  catch(e){return{ok:false,message:'সার্ভারে সমস্যা (কোড '+status+')'}}}
 </script>%s</body></html>"""
 
 HOME = """<h2>অটো হাজিরা</h2><video id="cam" autoplay playsinline muted></video><br>
@@ -218,14 +220,14 @@ REGISTER = """<h2>নতুন অ্যাকাউন্ট</h2>
 const show=()=>{$('n').textContent=shots.length;$('save').disabled=shots.length<5;$('shot').disabled=busy||shots.length>=5};
 const tips=['সোজা তাকান','মুখ একটু ডানে','মুখ একটু বাঁয়ে','মুখ একটু উপরে','মুখ একটু নিচে'];
 const wait=ms=>new Promise(r=>setTimeout(r,ms));
-$('shot').onclick=async()=>{const mine=++run;busy=true;show();
+$('shot').onclick=async()=>{const mine=++run;busy=true;show();let problem='';
   for(let tries=0;tries<40&&shots.length<5&&mine===run;tries++){
-    say(tips[shots.length],true);await wait(1200);
-    const image=snap();if(!image)continue;
-    const r=await post('/api/check',{image});if(mine!==run)return;
-    if(r.ok){shots.push(image);show()}else{say(r.message);await wait(800)}}
+    const tip=tips[shots.length]+(problem?' (আগেরটা হয়নি: '+problem+')':'');say(tip,!problem);await wait(1200);
+    const image=snap(640);if(!image){await wait(500);continue}
+    say(tip+' · যাচাই হচ্ছে...',true);const r=await post('/api/check',{image});if(mine!==run)return;
+    if(r.ok){shots.push(image);problem='';show()}else{problem=r.message}}
   if(mine!==run)return;busy=false;show();
-  say(shots.length>=5?'৫টা ছবি হয়েছে। এখন সেভ করুন।':'ছবি তোলা গেল না। আবার শুরু চাপুন।',shots.length>=5)};
+  say(shots.length>=5?'৫টা ছবি হয়েছে। এখন সেভ করুন।':'ছবি তোলা গেল না। কারণ: '+(problem||'ক্যামেরা তৈরি হয়নি'),shots.length>=5)};
 $('reset').onclick=()=>{run++;busy=false;shots=[];show();say('',true)};
 $('save').onclick=async()=>{$('save').disabled=true;
   const r=await post('/api/register',{pid:$('pid').value,name:$('name').value,role:$('role').value,
@@ -304,7 +306,7 @@ def report_csv():
 # ---------- API ----------
 @app.post("/api/check")
 def check():
-    face_vector(body().get("image", ""))
+    face_vector(body().get("image", ""), min_face=60)
     return jsonify(ok=True, message="ছবি ঠিক আছে।")
 
 
@@ -322,7 +324,7 @@ def register():
         raise ValueError("সম্মতির ঘরে টিক দিন।")
     if not isinstance(images, list) or len(images) != 5:
         raise ValueError("৫টা ছবি লাগবে।")
-    vectors = [face_vector(i) for i in images]
+    vectors = [face_vector(i, min_face=60) for i in images]
     if min(float(vectors[0] @ v) for v in vectors[1:]) < THRESHOLD:
         raise ValueError("ছবিগুলো একই মানুষের মনে হচ্ছে না। আবার তুলুন।")
     with db().begin() as c:
