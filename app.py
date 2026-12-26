@@ -8,6 +8,7 @@ import hmac
 import io
 import os
 import threading
+import time
 import urllib.request
 from datetime import date, datetime
 from pathlib import Path
@@ -93,7 +94,7 @@ def models():
     return _models
 
 
-def face_vector(data_url):
+def face_vector(data_url, largest=False, min_face=MIN_FACE):
     """ছবি থেকে embedding বের করে। ছবিটা শুধু মেমরিতে থাকে।"""
     try:
         raw = base64.b64decode(data_url.split(",", 1)[1])
@@ -111,8 +112,10 @@ def face_vector(data_url):
         if found is None:
             raise ValueError("কোনো মুখ পাওয়া যায়নি।")
         if len(found) > 1:
-            raise ValueError("ফ্রেমে একজন থাকুন।")
-        if found[0][2] < MIN_FACE:
+            if not largest:
+                raise ValueError("ফ্রেমে একজন থাকুন।")
+            found = sorted(found, key=lambda f: f[2], reverse=True)  # সবচেয়ে কাছের জন
+        if found[0][2] < min_face:
             raise ValueError("ক্যামেরার আরেকটু কাছে আসুন।")
         vec = recognizer.feature(recognizer.alignCrop(img, found[0])).flatten()
     return (vec / np.linalg.norm(vec)).astype(np.float32)
@@ -175,20 +178,28 @@ function say(text,good){$('msg').textContent=text;$('msg').style.color=good?'gre
 async function startCamera(){
   try{$('cam').srcObject=await navigator.mediaDevices.getUserMedia({video:{width:1280,height:720}})}
   catch(e){say('ক্যামেরা চালু হয়নি। ব্রাউজারে ক্যামেরার অনুমতি দিন।')}}
-function snap(){const v=$('cam');if(!v.videoWidth){say('ক্যামেরা এখনো তৈরি হয়নি।');return null}
-  const c=document.createElement('canvas');c.width=v.videoWidth;c.height=v.videoHeight;
-  c.getContext('2d').drawImage(v,0,0);return c.toDataURL('image/jpeg',0.92)}
+function snap(width){const v=$('cam');if(!v.videoWidth){say('ক্যামেরা এখনো তৈরি হয়নি।');return null}
+  const c=document.createElement('canvas');c.width=Math.min(width||v.videoWidth,v.videoWidth);
+  c.height=v.videoHeight*c.width/v.videoWidth;c.getContext('2d').drawImage(v,0,0,c.width,c.height);return c.toDataURL('image/jpeg',0.92)}
 async function post(url,data){
   try{const r=await fetch(url,{method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify(data)});
     return await r.json()}catch(e){return{ok:false,message:'সার্ভারে সমস্যা। আবার চেষ্টা করুন।'}}}
 </script>%s</body></html>"""
 
-HOME = """<h2>হাজিরা</h2><video id="cam" autoplay playsinline muted></video><br>
+HOME = """<h2>অটো হাজিরা</h2><video id="cam" autoplay playsinline muted></video><br>
 <select id="type"><option value="IN">ইন (ঢুকছেন)</option><option value="OUT">আউট (বের হচ্ছেন)</option></select>
-<button id="go">ছবি তুলে হাজিরা দিন</button><p id="msg"></p>
-<script>startCamera();
-$('go').onclick=async()=>{const image=snap();if(!image)return;$('go').disabled=true;say('মেলানো হচ্ছে...',true);
-  const r=await post('/api/attend',{image,type:$('type').value});say(r.message,r.ok);$('go').disabled=false};
+<button id="go">বন্ধ করুন</button><p id="msg"></p><ul id="done"></ul>
+<script>startCamera();let running=true;
+$('go').onclick=()=>{running=!running;$('go').textContent=running?'বন্ধ করুন':'চালু করুন';if(!running)say('বন্ধ আছে।')};
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+async function loop(){
+  while(true){
+    if(running&&$('cam').videoWidth&&!document.hidden){
+      const r=await post('/api/auto',{image:snap(640),type:$('type').value});
+      if(running){say(r.message,r.ok);
+        if(r.logged){const li=document.createElement('li');li.textContent=r.message;$('done').prepend(li)}}}
+    await wait(300)}}
+loop();
 </script>"""
 
 REGISTER = """<h2>নতুন অ্যাকাউন্ট</h2>
@@ -197,17 +208,25 @@ REGISTER = """<h2>নতুন অ্যাকাউন্ট</h2>
 <input id="class_name" placeholder="ক্লাস (যেমন 6A)"><br>
 <label><input type="checkbox" id="consent"> অভিভাবক/ব্যক্তির সম্মতি নেওয়া হয়েছে</label><br>
 <video id="cam" autoplay playsinline muted></video><br>
-<button id="shot">ছবি তুলুন (<span id="n">0</span>/5)</button><button id="reset">আবার শুরু</button>
+<button id="shot">অটো ছবি তোলা শুরু (<span id="n">0</span>/5)</button><button id="reset">আবার শুরু</button>
 <button id="save" disabled>সেভ করুন</button><p id="msg"></p>
 <p>৫টা ছবিতে মুখ একটু ডানে, বাঁয়ে, উপরে, নিচে ও সোজা রাখুন।</p>
 <h3>রেজিস্টার করা (%COUNT%)</h3><table><tr><th>আইডি</th><th>নাম</th><th>ধরন</th><th>ক্লাস</th><th></th></tr>
 {% for p in people %}<tr><td>{{p.pid}}</td><td>{{p.name}}</td><td>{{p.role}}</td><td>{{p.class_name}}</td>
 <td><button data-del="{{p.pid}}">মুছুন</button></td></tr>{% endfor %}</table>
-<script>startCamera();let shots=[];
-const show=()=>{$('n').textContent=shots.length;$('save').disabled=shots.length<5;$('shot').disabled=shots.length>=5};
-$('shot').onclick=async()=>{const image=snap();if(!image)return;$('shot').disabled=true;
-  const r=await post('/api/check',{image});say(r.message,r.ok);if(r.ok)shots.push(image);show()};
-$('reset').onclick=()=>{shots=[];show();say('',true)};
+<script>startCamera();let shots=[],run=0,busy=false;
+const show=()=>{$('n').textContent=shots.length;$('save').disabled=shots.length<5;$('shot').disabled=busy||shots.length>=5};
+const tips=['সোজা তাকান','মুখ একটু ডানে','মুখ একটু বাঁয়ে','মুখ একটু উপরে','মুখ একটু নিচে'];
+const wait=ms=>new Promise(r=>setTimeout(r,ms));
+$('shot').onclick=async()=>{const mine=++run;busy=true;show();
+  for(let tries=0;tries<40&&shots.length<5&&mine===run;tries++){
+    say(tips[shots.length],true);await wait(1200);
+    const image=snap();if(!image)continue;
+    const r=await post('/api/check',{image});if(mine!==run)return;
+    if(r.ok){shots.push(image);show()}else{say(r.message);await wait(800)}}
+  if(mine!==run)return;busy=false;show();
+  say(shots.length>=5?'৫টা ছবি হয়েছে। এখন সেভ করুন।':'ছবি তোলা গেল না। আবার শুরু চাপুন।',shots.length>=5)};
+$('reset').onclick=()=>{run++;busy=false;shots=[];show();say('',true)};
 $('save').onclick=async()=>{$('save').disabled=true;
   const r=await post('/api/register',{pid:$('pid').value,name:$('name').value,role:$('role').value,
     class_name:$('class_name').value,consent:$('consent').checked,images:shots});
@@ -314,13 +333,8 @@ def register():
     return jsonify(ok=True, message="সেভ হয়েছে।")
 
 
-@app.post("/api/attend")
-def attend():
-    data = body()
-    kind = "OUT" if data.get("type") == "OUT" else "IN"
-    pid, score = match(face_vector(data.get("image", "")))
-    if pid is None:
-        return jsonify(ok=False, message=f"চেনা যায়নি (স্কোর {score:.2f})")
+def record(pid, kind):
+    """হাজিরা লেখে। ফল: (নাম, সময়, নতুন লেখা হলো কিনা)।"""
     now = datetime.now(TZ)
     day, clock = now.date().isoformat(), now.strftime("%H:%M:%S")
     with db().begin() as c:
@@ -331,9 +345,38 @@ def attend():
             seconds = (datetime.strptime(clock, "%H:%M:%S")
                        - datetime.strptime(last.time, "%H:%M:%S")).total_seconds()
             if seconds < REPEAT_GAP:
-                return jsonify(ok=True, message=f"{person.name}: আগেই নেওয়া হয়েছে ({last.time})")
+                return person.name, last.time, False
         c.execute(insert(logs).values(pid=pid, day=day, time=clock, type=kind))
-    return jsonify(ok=True, message=f"{person.name} ({pid}) {kind} {clock}, স্কোর {score:.2f}")
+    return person.name, clock, True
+
+
+seen = {}  # (pid, IN/OUT) -> (শেষ কখন দেখা গেছে, পরপর কতবার)
+
+
+@app.post("/api/auto")
+def auto():
+    data = body()
+    kind = "OUT" if data.get("type") == "OUT" else "IN"
+    try:
+        # ৬৪০ পিক্সেলের ছোট ছবি, তাই মুখের ন্যূনতম মাপও ছোট
+        vec = face_vector(data.get("image", ""), largest=True, min_face=60)
+    except ValueError as err:
+        return jsonify(ok=False, message=str(err))
+    pid, score = match(vec)
+    if pid is None:
+        return jsonify(ok=False, message=f"চেনা যায়নি (স্কোর {score:.2f})")
+    now = time.monotonic()
+    last, count = seen.get((pid, kind), (0.0, 0))
+    count = count + 1 if now - last < 10 else 1
+    seen[(pid, kind)] = (now, count)
+    if count < 2:  # পরপর দুই ফ্রেমে মিললে তবেই হাজিরা
+        return jsonify(ok=True, message="যাচাই হচ্ছে...")
+    if count > 2:  # একই জায়গায় দাঁড়িয়ে আছেন, আবার লিখবে না
+        return jsonify(ok=True, message="হাজিরা হয়ে গেছে।")
+    name, clock, new = record(pid, kind)
+    if not new:
+        return jsonify(ok=True, message=f"{name}: আগেই নেওয়া হয়েছে ({clock})")
+    return jsonify(ok=True, logged=True, message=f"{name} ({pid}) {kind} {clock}")
 
 
 @app.post("/api/delete")
